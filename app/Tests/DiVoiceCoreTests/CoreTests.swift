@@ -109,6 +109,9 @@ struct SmartSpacingTests {
     #expect(SmartSpacing.insertion(textBefore: "fatto. ") == .start)
     #expect(SmartSpacing.insertion(textBefore: "riga\n") == .start)
     #expect(SmartSpacing.insertion(textBefore: "ciao ") == .mid)
+    // The invisible characters some editors keep in an empty field.
+    #expect(SmartSpacing.insertion(textBefore: "\u{200B}") == .start)
+    #expect(SmartSpacing.insertion(textBefore: "fatto.\u{00A0}\u{FEFF}") == .start)
     #expect(SmartSpacing.insertion(textBefore: "allora,") == .mid)
   }
 

@@ -385,7 +385,9 @@ final class DictationController {
       // Counts only: how much context the screen gave, never its text.
       clientTimings: session.timeline.metrics.merging(
         ["screenChars": Double(session.context?.screenChars ?? 0), "screenMs": session.context?.screenMs ?? 0]) { a, _ in a },
-      pipelineTimings: output.timings
+      pipelineTimings: output.timings,
+      insertion: session.context?.context.insertion.rawValue,
+      warnings: output.warnings.isEmpty ? nil : output.warnings.map(TextTools.redactSecrets)
     ))
     VocabularyStore.shared.recordUsage(output.termsUsed)
     // Only paths and timings, never the text.

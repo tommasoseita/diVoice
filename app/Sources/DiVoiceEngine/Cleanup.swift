@@ -43,6 +43,7 @@ public enum Cleanup {
   /// Deterministic cleanup for short sentences and as a safety net.
   public static func fastClean(_ raw: String, entries: [VocabularyEntry], category: AppCategory, insertion: Insertion = .start) -> String {
     var text = Vocabulary.applyAliases(TextTools.collapseWhitespace(raw).trimmingCharacters(in: .whitespacesAndNewlines), entries)
+    text = dropDisfluencies(text)
     guard let first = text.first else { return text }
     // Mid-sentence the case stays: it could be a proper name.
     if insertion == .start { text = String(first).uppercased(with: Locale(identifier: "it")) + text.dropFirst() }
@@ -52,7 +53,8 @@ public enum Cleanup {
     return text
   }
 
-  static func postProcess(_ output: String, entries: [VocabularyEntry]) -> String {
+  /// `raw`, when given, is the transcript: what the model dropped of it by mistake comes back.
+  static func postProcess(_ output: String, raw: String? = nil, entries: [VocabularyEntry]) -> String {
     var text = output.trimmingCharacters(in: .whitespacesAndNewlines)
     text = answerPrefix.stringByReplacingMatches(in: text, range: TextTools.fullRange(text), withTemplate: "")
     // A whole answer wrapped in quotes: drop them, unless the same quote also appears inside.
@@ -60,17 +62,158 @@ public enum Cleanup {
       let inner = text.dropFirst().dropLast()
       if !inner.contains(first) { text = inner.trimmingCharacters(in: .whitespacesAndNewlines) }
     }
+    if let raw {
+      text = restoreNames(text, raw: raw)
+      text = restoreClosing(text, raw: raw)
+      text = restoreFinalMark(text, raw: raw)
+    }
     return Vocabulary.applyAliases(text, entries)
+  }
+
+  /// A dictation that ends in a question (or an exclamation) still does when the model dropped
+  /// the mark, as casual styles and mid-sentence insertions lead small models to: same last word,
+  /// no punctuation after it.
+  static func restoreFinalMark(_ text: String, raw: String) -> String {
+    let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard let mark = raw.last, mark == "?" || mark == "!", let last = text.last, last.isLetter || last.isNumber,
+      let spoken = TextTools.words(raw).last, TextTools.words(text).last == spoken
+    else { return text }
+    return text + String(mark)
+  }
+
+  private static let closings = [
+    "grazie", "saluti", "un saluto", "un caro saluto", "cordiali saluti", "distinti saluti", "a presto", "buona giornata",
+    "buona serata", "buon lavoro", "thanks", "thank you", "best", "kind regards", "regards", "cheers",
+  ]
+  private static let wordPattern = TextTools.regex("[\\p{L}\\p{N}]+")
+
+  /// A dictated closing ("Grazie, Giulia.") stays when the model dropped it, as small models do
+  /// with an email's last line, in whole or keeping only the name: the guard would otherwise
+  /// discard the whole cleanup for the missing name. Only when the answer ends where the
+  /// dictation did before its closing, so a closing the model moved or reworded is left alone.
+  static func restoreClosing(_ text: String, raw: String) -> String {
+    let raw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+    let body = raw.dropLast()
+    guard let cut = body.lastIndex(where: { ".!?\n".contains($0) }) else { return text }
+    let closing = raw[body.index(after: cut)...].trimmingCharacters(in: .whitespacesAndNewlines)
+    let lower = closing.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ".!"))
+    guard closings.contains(where: { lower == $0 || lower.hasPrefix($0 + " ") || lower.hasPrefix($0 + ",") })
+    else { return text }
+    let words = { (s: String) -> [(String, Range<String.Index>)] in
+      wordPattern.matches(in: s, range: TextTools.fullRange(s)).compactMap { m in
+        Range(m.range, in: s).map { (s[$0].lowercased(), $0) }
+      }
+    }
+    let closingWords = words(closing).map(\.0)
+    guard (1...5).contains(closingWords.count), let before = words(String(raw[...cut])).last?.0 else { return text }
+    var found = words(text)
+    // The model kept the end of the closing (the name) but not its start: take it out first.
+    var kept = 0
+    while kept < closingWords.count - 1, kept < found.count,
+      found[found.count - 1 - kept].0 == closingWords[closingWords.count - 1 - kept]
+    { kept += 1 }
+    var head = text
+    if kept > 0 {
+      head = String(text[..<found[found.count - kept].1.lowerBound])
+      found.removeLast(kept)
+    }
+    guard found.last?.0 == before else { return text }
+    head = head.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard head.contains("\n\n") else { return head + " " + closing }
+    // An email laid out by the model: the closing on its own line, the name below it.
+    if let comma = closing.firstIndex(of: ",") {
+      let name = closing[closing.index(after: comma)...].trimmingCharacters(in: .whitespaces)
+      let signature = name.hasSuffix(".") ? String(name.dropLast()) : name
+      if !signature.isEmpty { return head + "\n\n" + closing[...comma] + "\n" + signature }
+    }
+    return head + "\n\n" + closing
+  }
+
+  /// Names said mid-sentence keep their capitals when a casual style lowercased the whole text
+  /// ("ci vediamo a torino con giulia"). An answer with any capital letter decided its own case.
+  static func restoreNames(_ text: String, raw: String) -> String {
+    guard !text.contains(where: \.isUppercase) else { return text }
+    let names = Set(TextTools.capitalizedWords(raw).filter { !courtesy.contains($0.lowercased()) })
+    var text = text
+    for name in names {
+      let lower = name.lowercased()
+      guard lower != name else { continue }
+      let pattern = TextTools.regex("(?<![\\p{L}\\p{N}'’])\(TextTools.escape(lower))(?![\\p{L}\\p{N}])")
+      text = pattern.stringByReplacingMatches(
+        in: text, range: TextTools.fullRange(text), withTemplate: NSRegularExpression.escapedTemplate(for: name))
+    }
+    return text
+  }
+
+  // MARK: Disfluencies without a model
+
+  /// Hesitations as speech recognition writes them: "eh", "ehm", "eeeh", "uhm", "mmm", "uh".
+  private static let hesitation = "(?<![\\p{L}\\p{N}])(?:e+h+m*|e+m+|u+h*m+|u+h+|m+h*m+)(?![\\p{L}\\p{N}])"
+  /// At the start of a sentence and followed by a comma ("Ehm, io"): the next word takes its capital.
+  private static let leadingHesitation = TextTools.regex(
+    "(^|[.!?…]\\s+)((?:\(hesitation)\\s*,\\s*)+)(\\p{Ll})", ignoreCase: true)
+  /// Set off by commas ("il, eh, treno") or by a comma before the end of a sentence. A bare
+  /// "mm" or "um" may be a unit or a word of another language: it stays.
+  private static let hesitations: [(NSRegularExpression, String)] = [
+    (TextTools.regex("\\s*,\\s*(?:\(hesitation)\\s*,\\s*)+(?=\\S)", ignoreCase: true), " "),
+    (TextTools.regex("\\s*,\\s*(?:\(hesitation)\\s*,\\s*)*\(hesitation)(?=\\s*[.!?…]|\\s*$)", ignoreCase: true), ""),
+  ]
+  /// A word cut off and started again, as the next word ("abbiamo-- abbiamo capito",
+  /// "con-- concordate"): the cut goes when that word starts with the same letter.
+  private static let cutOff = TextTools.regex("(?<![\\p{L}\\p{N}])(\\p{L}+)--\\s*(?=([\\p{L}\\p{N}]))")
+  /// A short word said twice, "un, un termine"; "no, no" and "sì, sì" are meant.
+  private static let stutter = TextTools.regex("(?<![\\p{L}\\p{N}])(\\p{L}{1,3}),\\s+\\1(?![\\p{L}\\p{N}])", ignoreCase: true)
+  private static let meantTwice: Set<String> = ["no", "sì", "si", "ok", "dai", "yes"]
+  private static let spaceBeforePunctuation = TextTools.regex("\\s+([,.;:!?…])")
+
+  /// What the model would remove for sure, for when there is no model answer: hesitations set
+  /// off by commas, cut off words started again and short words said twice. Everything else
+  /// stays as it was transcribed.
+  static func dropDisfluencies(_ text: String) -> String {
+    var text = text
+    let ns = { (text: String) in text as NSString }
+    // Sentence starts: "Ehm, io purtroppo" becomes "Io purtroppo".
+    text = leadingHesitation.matches(in: text, range: TextTools.fullRange(text)).reversed().reduce(text) { text, match in
+      let source = ns(text)
+      var next = source.substring(with: match.range(at: 3))
+      if source.substring(with: match.range(at: 2)).first?.isUppercase == true { next = next.uppercased() }
+      return source.replacingCharacters(in: match.range, with: source.substring(with: match.range(at: 1)) + next)
+    }
+    for (regex, template) in hesitations {
+      text = regex.stringByReplacingMatches(in: text, range: TextTools.fullRange(text), withTemplate: template)
+    }
+    text = cutOff.matches(in: text, range: TextTools.fullRange(text)).reversed().reduce(text) { text, match in
+      let source = ns(text)
+      let cut = source.substring(with: match.range(at: 1))
+      let next = source.substring(with: match.range(at: 2))
+      guard cut.prefix(1).lowercased() == next.lowercased() else { return text }
+      return source.replacingCharacters(in: match.range, with: "")
+    }
+    text = stutter.matches(in: text, range: TextTools.fullRange(text)).reversed().reduce(text) { text, match in
+      let source = ns(text)
+      let word = source.substring(with: match.range(at: 1))
+      return meantTwice.contains(word.lowercased()) ? text : source.replacingCharacters(in: match.range, with: word)
+    }
+    text = TextTools.collapseWhitespace(text)
+    text = spaceBeforePunctuation.stringByReplacingMatches(in: text, range: TextTools.fullRange(text), withTemplate: "$1")
+    return text.trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: ",")))
   }
 
   /// Guards against answers that are not a cleanup (for example the model replying to the text).
   static func looksWrong(_ output: String, raw: String) -> Bool {
+    wrongness(output, raw: raw) != nil
+  }
+
+  /// Which guard an answer fails, for the warning (never the answer itself).
+  static func wrongness(_ output: String, raw: String) -> String? {
     let o = output.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
     let r = raw.trimmingCharacters(in: .whitespacesAndNewlines).utf16.count
-    if o == 0 { return true }
-    if Double(o) > Double(r) * 2 + 60 { return true }
-    if r > 40 && Double(o) < Double(r) * 0.35 { return true }
-    return looksTranslated(output, raw: raw) || echoesPrompt(output)
+    if o == 0 { return "empty" }
+    if Double(o) > Double(r) * 2 + 60 { return "too long" }
+    if r > 40 && Double(o) < Double(r) * 0.35 { return "too short" }
+    if looksTranslated(output, raw: raw) { return "translated" }
+    if echoesPrompt(output) { return "echoes the prompt" }
+    return nil
   }
 
   private static let promptLabel = TextTools.regex(
@@ -118,7 +261,13 @@ public enum Cleanup {
     if let own = StylePreferences.ownInstructions(in: style) { allowed.formUnion(TextTools.words(own)) }
     // Spoken words the output doesn't have: the ones the model may have fixed.
     let replaced = Set(spoken.filter { !writtenSet.contains($0) && !fillers.contains($0) })
-    let isFix = { (word: String) in replaced.contains { TextTools.isClose(word, $0) } }
+    // A name the model wrote as one word or split ("Monte Verde" ↔ "Monteverde").
+    let spokenJoined = Set(zip(spoken, spoken.dropFirst()).map { $0 + $1 })
+    let writtenJoined = Set(zip(written, written.dropFirst()).map { $0 + $1 })
+    let isFix = { (word: String) in
+      replaced.contains { TextTools.isClose(word, $0) } || spokenJoined.contains(word)
+        || writtenJoined.contains { $0.contains(word) && spokenSet.contains($0) }
+    }
 
     for word in written where !spokenSet.contains(word) && !allowed.contains(word) {
       if greetings.contains(word), !isFix(word) { return true }
@@ -132,8 +281,9 @@ public enum Cleanup {
     if !TextTools.matches(selfCorrection, raw) {
       for token in TextTools.capitalizedWords(raw) {
         let word = token.lowercased()
-        guard !writtenSet.contains(word), !courtesy.contains(word) else { continue }
-        if !written.contains(where: { TextTools.isClose(word, $0) }) { return true }
+        guard !writtenSet.contains(word), !courtesy.contains(word), !writtenJoined.contains(word) else { continue }
+        let joined = written.contains { $0.contains(word) && spokenJoined.contains($0) }
+        if !joined, !written.contains(where: { TextTools.isClose(word, $0) }) { return true }
       }
     }
     return false
@@ -196,11 +346,14 @@ public enum Cleanup {
     let fallback = { fastClean(raw, entries: request.entries, category: request.category, insertion: request.insertion) }
     do {
       let result = try await chat.stream(call, timeout: timeout(chars: raw.utf16.count), onDelta: nil)
-      let text = postProcess(result.text, entries: request.entries)
-      if looksWrong(text, raw: raw) || addsUnsaidWords(text, raw: raw, entries: request.entries, style: request.style) {
+      let text = postProcess(result.text, raw: raw, entries: request.entries)
+      let wrong =
+        wrongness(text, raw: raw)
+        ?? (addsUnsaidWords(text, raw: raw, entries: request.entries, style: request.style) ? "adds or drops a name or greeting" : nil)
+      if let wrong {
         return CleanupResult(
           text: fallback(), path: .fastFallback, model: model, ttftMs: result.ttftMs, ms: now() - started,
-          error: "model answer discarded", discarded: text)
+          error: "model answer discarded: \(wrong)", discarded: text)
       }
       return CleanupResult(text: text, path: .llm, model: model, ttftMs: result.ttftMs, ms: now() - started)
     } catch {

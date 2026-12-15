@@ -130,6 +130,18 @@ public enum Vocabulary {
     return TextTools.replace(regex, in: text) { match in map[normalizedKey(match)] ?? match }
   }
 
+  /// Whether a wrong form learned from a correction can be replaced in every dictation: the
+  /// term's own letters spaced or cased differently ("hub spot" for "HubSpot"), or a near miss
+  /// of them ("centrix" for "Zentrix"). Another word the user put in its place in one sentence
+  /// ("bozza" for "presentazione") is not: replacing it everywhere would change what they say.
+  public static func isPlausibleAlias(_ alias: String, of term: String) -> Bool {
+    let letters = { (text: String) in String(text.lowercased().unicodeScalars.filter(CharacterSet.alphanumerics.contains)) }
+    let a = letters(alias)
+    let t = letters(term)
+    guard !a.isEmpty, !t.isEmpty else { return false }
+    return TextTools.editDistance(a, t) <= max(1, max(a.count, t.count) / 4)
+  }
+
   /// Ids of the entries whose exact spelling appears in the text.
   public static func termsUsed(_ text: String, _ entries: [VocabularyEntry]) -> [String] {
     entries.filter(\.enabled).compactMap { entry in

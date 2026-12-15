@@ -50,6 +50,26 @@ private func record(_ h: Harness, ms: Int, mode: DictationMode? = nil) async thr
   return try await h.run.finish(mode: mode)
 }
 
+/// A chat whose first answer fails (Scribe) and the next ones stream `pieces` (the cleanup).
+private final class FailingOnceHTTP: HTTPClient, @unchecked Sendable {
+  private let count = Locked(0)
+  private let fake: FakeHTTP
+  var calls: Int { count.current }
+
+  init(pieces: [String]) { fake = FakeHTTP(pieces: pieces) }
+
+  func data(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) { try await fake.data(request) }
+
+  func lines(_ request: URLRequest, label: String, _ onLine: (String) throws -> Void) async throws {
+    let call = count.withValue { value -> Int in
+      value += 1
+      return value
+    }
+    if call == 1 { throw HTTPStatusError(label: label, status: 500, body: "boom") }
+    try await fake.lines(request, label: label, onLine)
+  }
+}
+
 /// A chat that doesn't answer until it's cancelled.
 private final class SilentHTTP: HTTPClient, @unchecked Sendable {
   private let called = Locked(false)
@@ -339,6 +359,20 @@ private final class SilentHTTP: HTTPClient, @unchecked Sendable {
     #expect(output.warnings.first?.hasPrefix("scribe: ") == true)
     #expect(output.timings["scribeMs"] != nil)
     #expect(output.words == 9)
+  }
+
+  @Test func whenScribeFailsTheCleanupStillTidiesTheTranscript() async throws {
+    let http = FailingOnceHTTP(pieces: ["Scrivi a Zentrix che la call slitta a giovedì."])
+    let h = harness(
+      realtime: .success(TranscriptResult(text: "scrivi a centrix che la, ehm, call slitta a giovedì")), dictationMode: .scribe,
+      context: DictationContext(bundleId: "com.apple.mail", appName: "Mail"), chatHTTP: http)
+    let output = try await record(h, ms: 1500)
+    #expect(output.processing == .scribeFallback)
+    #expect(output.text == "Scrivi a Zentrix che la call slitta a giovedì.")
+    #expect(output.processingModel != nil)
+    #expect(output.warnings.first?.hasPrefix("scribe: ") == true)
+    #expect(output.timings["scribeMs"] != nil)
+    #expect(http.calls == 2)
   }
 
   @Test func theAppStoppingToWaitStillGetsTheTranscript() async throws {

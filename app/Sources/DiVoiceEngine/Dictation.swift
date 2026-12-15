@@ -215,7 +215,8 @@ public struct DictationServices: Sendable {
 
 public struct DictationOutput: Sendable, Equatable {
   public enum Processing: String, Codable, Sendable {
-    /// `scribeFallback`: Scribe didn't answer, so the text is the transcript, tidied as `fastFallback`.
+    /// `scribeFallback`: Scribe didn't answer, so the text is the transcript, cleaned up as a
+    /// dictation (`llm`), or tidied as `fastFallback` when the cleanup doesn't answer either.
     case fast, llm, fastFallback = "fast_fallback", scribe, scribeFallback = "scribe_fallback", empty
   }
 
@@ -235,7 +236,7 @@ public struct DictationOutput: Sendable, Equatable {
   public var words: Int
   /// Dictionary entries whose spelling appears in the text.
   public var termsUsed: [String]
-  /// The cleanup answer a guard rejected (for the bench; the app never logs it).
+  /// The cleanup answer a guard rejected (for the bench; the app never logs or saves it).
   public var discardedCleanup: String? = nil
 }
 
@@ -388,13 +389,12 @@ public actor DictationRun {
     var processing = DictationOutput.Processing.empty
     var processingModel: String?
 
+    let cleanupRequest = Cleanup.Request(
+      raw: raw, entries: request.vocabulary, category: category, style: style, appName: request.context.appName,
+      insertion: request.context.insertion, cacheKey: request.cacheKey, settings: settings.cleanup,
+      fastPathMaxWords: settings.fastPathMaxWords, textBefore: request.context.textBefore, screenText: request.context.screenText)
     if !raw.isEmpty, mode == .dictation {
-      let result = await Cleanup.run(
-        Cleanup.Request(
-          raw: raw, entries: request.vocabulary, category: category, style: style, appName: request.context.appName,
-          insertion: request.context.insertion, cacheKey: request.cacheKey, settings: settings.cleanup,
-          fastPathMaxWords: settings.fastPathMaxWords, textBefore: request.context.textBefore, screenText: request.context.screenText),
-        chat: services.cleanup, now: now)
+      let result = await Cleanup.run(cleanupRequest, chat: services.cleanup, now: now)
       text = result.text
       processing = DictationOutput.Processing(rawValue: result.path.rawValue) ?? .fastFallback
       processingModel = result.model
@@ -419,11 +419,24 @@ public actor DictationRun {
         if let ttft = result.ttftMs { timings["scribeTtftMs"] = ttft }
         timings["scribeMs"] = result.ms
       } catch {
-        // What was dictated is never lost: without Scribe, the transcript goes in.
+        // What was dictated is never lost: without Scribe, the transcript goes in, cleaned up
+        // like a dictation when the cleanup answers. Not an instruction to change a selection
+        // or the last version: that is never inserted.
         if cancelled { throw CancellationError() }
         timings["scribeMs"] = now() - scribeStarted
+        var output = fallback(transcript, reason: errorMessage(error))
+        let editing = request.context.selectedText?.isEmpty == false || !request.scribeHistory.isEmpty
+        let cleaned = editing ? nil : await Cleanup.run(cleanupRequest, chat: services.cleanup, now: now)
+        if cancelled { throw CancellationError() }
         timings["pipelineMs"] = now() - endedAt
-        return fallback(transcript, reason: errorMessage(error))
+        output.timings = timings
+        if let cleaned, cleaned.path == .llm {
+          output.text = cleaned.text
+          output.words = TextTools.wordCount(cleaned.text)
+          output.termsUsed = Vocabulary.termsUsed(cleaned.text, request.vocabulary)
+          output.processingModel = cleaned.model
+        }
+        return output
       }
     }
     if cancelled { throw CancellationError() }

@@ -2,6 +2,23 @@
 
 All notable changes to diVoice. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [semantic versioning](https://semver.org).
 
+## 0.6.6 — Questions keep their question mark
+
+Corrected words no longer replace unrelated ones, questions keep their "?" and names their capitals.
+
+### Fixed
+
+- **A word you corrected once could be replaced in every dictation.** When you replaced a dictated word with a different one, diVoice learned it as a wrong form of the new word and replaced it from then on, even where it meant something else. Now a word becomes a form of a dictionary term only when it sounds like it ("hub spot" → "HubSpot"). **The learned forms that don't are removed once**; the terms stay in the dictionary.
+- **The final question mark could disappear**, mostly with a casual tone and when dictating in the middle of a sentence. It now stays, and diVoice puts it back if the model drops it. The casual tone no longer writes names of people and places in lowercase, nor drops words that carry information.
+- **Learned preferences could ask for the opposite of your corrections**, such as semicolons you kept removing, and could hold names and sentences from your texts. Now:
+  - What you remove is learned as something to leave out.
+  - Lines with names or quoted sentences are dropped.
+  - What you go on typing on new lines after a correction isn't part of it.
+  - **The preferences learned so far are cleared once**, including the ones you edited in Settings › Style.
+- **A good cleanup could be discarded**, and the dictation went in with its "ehm"s, when the model dropped an email's closing ("Grazie, Giulia.") or wrote a dictated name joined or split ("Monte Verde" / "Monteverde"). The cleanup is now kept, with the closing put back on its own lines.
+- **When Scribe didn't answer, the dictation went in as said**, with hesitations and cut-off words. It's now cleaned up like a normal dictation; History still marks it **Not rewritten**. Without a model, hesitations between commas and words cut off and repeated are also removed.
+- Spacing was wrong after invisible characters that some apps leave in a field (zero-width spaces).
+
 ## 0.6.5 — Bluetooth headphones stay in music mode
 
 With Bluetooth headphones, diVoice no longer loops, fails to start or quits.

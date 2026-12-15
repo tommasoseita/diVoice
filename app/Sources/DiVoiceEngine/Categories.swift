@@ -181,7 +181,7 @@ public enum Categories {
       Tone(
         id: "informal",
         style:
-          "Informal and friendly, as between close colleagues: short sentences, a relaxed tone, no period after a one-line message. Still clear."
+          "Informal and friendly, as between close colleagues: short sentences, a relaxed tone, no period after a one-line message (question and exclamation marks stay). Still clear."
       ),
     ],
     .personalChat: [
@@ -189,7 +189,7 @@ public enum Categories {
       Tone(
         id: "informal",
         style:
-          "Very casual, as in a quick text to a friend: short, relaxed sentences, light punctuation, no final period; a lowercase first letter is fine."
+          "Very casual, as in a quick text to a friend: relaxed wording and light punctuation, with no period at the end of the message (question and exclamation marks stay). A lowercase first letter is fine, but names of people and places keep their capitals, and every word that carries information stays."
       ),
     ],
     .docs: [

@@ -18,6 +18,26 @@ final class VocabularyStore: ObservableObject {
     if let data = try? Data(contentsOf: url) {
       entries = (try? JSONDecoder().decode([VocabularyEntry].self, from: data)) ?? []
     }
+    dropUnrelatedLearnedAliases()
+  }
+
+  private static let aliasesCheckedKey = "dictionary.learnedAliasesChecked"
+
+  /// Once, for dictionaries learned before 0.6.6: a word replaced in one correction became a wrong
+  /// form of the new term and was rewritten in every dictation ("bozza" always becoming
+  /// "presentazione"). Only near misses stay; wrong forms added by hand later are the user's.
+  private func dropUnrelatedLearnedAliases() {
+    guard !UserDefaults.standard.bool(forKey: Self.aliasesCheckedKey) else { return }
+    UserDefaults.standard.set(true, forKey: Self.aliasesCheckedKey)
+    var changed = false
+    for index in entries.indices where entries[index].source == .learned {
+      let kept = entries[index].aliases.filter { Vocabulary.isPlausibleAlias($0, of: entries[index].term) }
+      if kept != entries[index].aliases {
+        entries[index].aliases = kept
+        changed = true
+      }
+    }
+    if changed { save() }
   }
 
   /// Sample entries for the screenshots: nothing is read or written.

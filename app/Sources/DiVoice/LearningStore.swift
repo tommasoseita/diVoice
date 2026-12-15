@@ -23,12 +23,13 @@ final class LearningStore: ObservableObject {
     var learned: [String: String] = [:]
     /// Replaced words, waiting for the classifier.
     var words: [WordCorrection] = []
-    /// 2 since 0.6.3. Missing in older files, whose preferences could ask for greetings and
-    /// signatures the user never said.
+    /// 3 since 0.6.6. Missing in older files, whose preferences could ask for greetings and
+    /// signatures the user never said; 2 (0.6.3 to 0.6.5) could hold names and phrases from the
+    /// corrections, or the opposite of what the user corrected.
     var version: Int?
   }
 
-  static let version = 2
+  static let version = 3
 
   @Published private(set) var state = State()
   private let url: URL?
@@ -44,7 +45,7 @@ final class LearningStore: ObservableObject {
     decoder.dateDecodingStrategy = .iso8601
     if let data = try? Data(contentsOf: url), let saved = try? decoder.decode(State.self, from: data) { state = saved }
     if (state.version ?? 0) < Self.version {
-      // Learned before 0.6.3: start over (the replaced words stay).
+      // Learned before 0.6.6: start over (the replaced words stay).
       state.learned = [:]
       state.pairs = [:]
       state.version = Self.version
@@ -104,7 +105,9 @@ final class LearningStore: ObservableObject {
       let term = try? await CorrectionClassifier.learnedTerm(
         original: word.original, corrected: word.corrected, sentence: word.sentence, settings: settings, chat: chat)
       if let term {
-        VocabularyStore.shared.add(term: term, aliases: [word.original], source: .learned)
+        // The replaced word becomes a wrong form of the term only if it's a near miss of it.
+        let aliases = Vocabulary.isPlausibleAlias(word.original, of: term) ? [word.original] : []
+        VocabularyStore.shared.add(term: term, aliases: aliases, source: .learned)
         terms.append(term)
       }
     }

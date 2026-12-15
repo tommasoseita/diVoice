@@ -16,10 +16,16 @@ struct HistoryEntry: Codable, Identifiable {
   var clientTimings: [String: Double]
   /// Pipeline timings (transcription, cleanup...). Stored as "serverTimings" for older histories.
   var pipelineTimings: [String: Double]
+  /// Where the text went: "start" of a sentence or "mid" (since 0.6.6).
+  var insertion: String? = nil
+  /// What went wrong on the way, such as which guard discarded the cleanup's answer (since 0.6.6).
+  /// Error messages only, never the discarded text.
+  var warnings: [String]? = nil
 
   enum CodingKeys: String, CodingKey {
     case id, date, mode, appName, category, text, raw, transcription, cleanup, totalMs, clientTimings
     case pipelineTimings = "serverTimings"
+    case insertion, warnings
   }
 }
 

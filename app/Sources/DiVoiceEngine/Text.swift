@@ -67,11 +67,17 @@ public enum TextTools {
   /// Two words close enough to be the same word misheard: at most a third of the letters differ
   /// (two in short words).
   static func isClose(_ a: String, _ b: String) -> Bool {
-    let a = Array(a)
-    let b = Array(b)
     let limit = max(2, max(a.count, b.count) / 3)
     guard abs(a.count - b.count) <= limit else { return false }
-    guard !a.isEmpty, !b.isEmpty else { return true }
+    return editDistance(a, b) <= limit
+  }
+
+  /// Letters to add, remove or change to turn one word into the other (Levenshtein).
+  static func editDistance(_ a: String, _ b: String) -> Int {
+    let a = Array(a)
+    let b = Array(b)
+    guard !a.isEmpty else { return b.count }
+    guard !b.isEmpty else { return a.count }
     var previous = Array(0...b.count)
     for i in 1...a.count {
       var current = [i] + Array(repeating: 0, count: b.count)
@@ -80,7 +86,7 @@ public enum TextTools {
       }
       previous = current
     }
-    return previous[b.count] <= limit
+    return previous[b.count]
   }
 
   public static func words(_ text: String) -> [String] {

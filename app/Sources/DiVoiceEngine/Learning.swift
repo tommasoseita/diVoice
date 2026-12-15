@@ -46,7 +46,21 @@ public enum CorrectionDiff {
     }
 
     let original = old.substring(with: inserted)
-    let corrected = new.substring(with: NSRange(location: dictatedStart, length: inserted.length + new.length - old.length))
+    var corrected = new.substring(with: NSRange(location: dictatedStart, length: inserted.length + new.length - old.length))
+    // An edit that reaches the end and goes on in new lines, when the dictated words are all
+    // still in the lines before: those lines are typing that follows the dictated text, not
+    // part of the correction (laying the text out on more lines is).
+    if oldEnd == dictatedEnd {
+      let lines = original.components(separatedBy: "\n").count
+      let parts = corrected.components(separatedBy: "\n")
+      if parts.count > lines {
+        let head = parts.prefix(lines).joined(separator: "\n")
+        let spoken = TextTools.words(original)
+        let kept = Set(TextTools.words(head))
+        if Double(spoken.filter(kept.contains).count) >= Double(spoken.count) * 0.8 { corrected = head }
+      }
+      if corrected == original { return nil }
+    }
     guard !corrected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
 
     // The words the edit touched, whole.
@@ -105,6 +119,7 @@ public enum StyleLearning {
     You learn how a user likes their dictated text written, from the corrections they make after diVoice inserts it.
     You get their current preferences (maybe none) and pairs of texts: as diVoice wrote it, and as the user left it.
     Write the updated preferences: at most 6 short lines, each starting with "- ", only about how the user's own words are written: punctuation, capital letters, line breaks and paragraphs, formality ("tu" or "Lei"), and words they keep replacing with others. Only patterns that at least two corrections show. Keep earlier preferences unless the corrections contradict them.
+    A preference describes the user's version ("Left as"), never diVoice's: what the user removes (a semicolon, a final period, a word) becomes a preference for leaving it out, never for using it. Compare each pair carefully before writing a line.
     Some pairs aren't corrections at all (the user went on typing, or wrote something else): ignore what they added.
     Never write a preference that adds words the user didn't say: no greetings, sign-offs, signatures or names. Never include facts, topics or names from the texts.
     If nothing qualifies, reply with the current preferences unchanged, or with "none" if there are none.
@@ -116,6 +131,20 @@ public enum StyleLearning {
   /// cleanup to add words the user didn't say, so they never join the style.
   private static let addsWords = TextTools.regex(
     "(?<![\\p{L}])(salut|firm|chiusur|commiat|greet|sign|closing|valediction)", ignoreCase: true)
+
+  /// A quoted phrase of four or more words: text copied from a correction, not a preference.
+  private static let quotedPhrase = TextTools.regex("[\"“«][^\"”»\\n]*?(?:\\s+[^\"”»\\s]+){3,}[^\"”»\\n]*[\"”»]")
+
+  /// The lines a model's answer may keep: none about greetings or signatures, none quoting the
+  /// corrections' text or naming their people, places and products, which would then be written
+  /// into every dictation of that kind of app.
+  static func acceptable(_ lines: [String], pairs: [CorrectionPair]) -> [String] {
+    let names = Set(pairs.flatMap { TextTools.capitalizedWords($0.before) + TextTools.capitalizedWords($0.after) }.map { $0.lowercased() })
+    return lines.filter { line in
+      guard line.hasPrefix("-"), !TextTools.matches(addsWords, line), !TextTools.matches(quotedPhrase, line) else { return false }
+      return Set(TextTools.words(line)).isDisjoint(with: names)
+    }
+  }
 
   public static func messages(current: String?, pairs: [CorrectionPair], category: AppCategory, language: String) -> [ChatMessage] {
     var user = "Kind of app: \(Categories.promptLabels[category] ?? category.rawValue)\n\nCurrent preferences:\n"
@@ -135,8 +164,7 @@ public enum StyleLearning {
       model: settings.model, messages: messages(current: current, pairs: pairs, category: category, language: language),
       temperature: 0, maxTokens: 300, reasoning: WantedReasoning.classifier)
     let text = try await chat.stream(call, timeout: 20, onDelta: nil).text
-    let lines = text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }
-      .filter { $0.hasPrefix("-") && !TextTools.matches(addsWords, $0) }
+    let lines = acceptable(text.split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }, pairs: pairs)
     guard !lines.isEmpty else { return nil }
     return String(lines.prefix(6).joined(separator: "\n").prefix(StylePreferences.maxInstructions))
   }
